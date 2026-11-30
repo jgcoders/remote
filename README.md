@@ -92,6 +92,21 @@ Przy pierwszym uruchomieniu profilu macOS zapyta o zgody. Trzeba włączyć:
 
 Jeśli macOS zapyta, czy Python może przyjmować połączenia przychodzące, kliknij „Pozwól”.
 
+**Okna się nie przesuwają albo nie zmieniają rozmiaru?** Prawie zawsze brakuje uprawnienia
+„Dostępność” dla aplikacji, w której działa serwer (Terminal, iTerm, VS Code…). Tablet pokaże
+wtedy w logu „Brak uprawnienia „Dostępność””. Po włączeniu uprawnienia zrestartuj serwer.
+Diagnostyka sprawdzi uprawnienie i na żywo przesunie okno wybranej aplikacji na lewą
+i prawą połowę ekranu:
+
+```bash
+python3 server.py --diagnose Safari
+```
+
+Serwer zmienia rozmiar okien bezpośrednio przez Accessibility API macOS (jak Rectangle),
+także w Chrome, Spotify i aplikacjach na Electronie. Przy kilku oknach jednej aplikacji
+(np. 3 okna Findera) każde trafia na swoje miejsce. Jeśli profil ma okno, którego akurat
+nie ma (np. zamknięte okno połączenia), ten krok pokaże ❌, a reszta zadziała normalnie.
+
 Możesz sprawdzić profil bez tabletu, prosto z terminala:
 
 ```bash
