@@ -1,0 +1,103 @@
+{
+  "work": {
+    "os": "mac",
+    "name": "Work",
+    "icon": "💼",
+    "color": "#3b82f6",
+    "description": "Przeglądarka po lewej, edytor po prawej, terminal na dole",
+    "hide_others": true,
+    "steps": [
+      {
+        "app": "Safari",
+        "open": "https://calendar.google.com",
+        "layout": "left-half"
+      },
+      {
+        "app": "Notes",
+        "layout": "top-right"
+      },
+      {
+        "app": "Terminal",
+        "layout": "bottom-right"
+      }
+    ],
+    "focus": "Notes"
+  },
+  "focus": {
+    "os": "mac",
+    "name": "Focus",
+    "icon": "🎯",
+    "color": "#10b981",
+    "description": "Jedno okno na środku, reszta schowana",
+    "hide_others": true,
+    "steps": [
+      {
+        "app": "Notes",
+        "layout": "center"
+      }
+    ]
+  },
+  "meeting": {
+    "os": "mac",
+    "name": "Meeting",
+    "icon": "🎥",
+    "color": "#f59e0b",
+    "description": "Spotkanie na 2/3 ekranu, notatki obok",
+    "hide_others": true,
+    "steps": [
+      {
+        "app": "Safari",
+        "open": "https://meet.google.com",
+        "layout": "left-two-thirds"
+      },
+      {
+        "app": "Notes",
+        "layout": "right-third"
+      }
+    ],
+    "focus": "Safari"
+  },
+  "win-work": {
+    "os": "windows",
+    "name": "Work",
+    "icon": "💼",
+    "color": "#3b82f6",
+    "description": "Edge po lewej, Notatnik i Eksplorator po prawej",
+    "hide_others": true,
+    "steps": [
+      {
+        "app": "msedge",
+        "label": "Microsoft Edge",
+        "open": "https://calendar.google.com",
+        "layout": "left-half"
+      },
+      {
+        "app": "notepad",
+        "label": "Notatnik",
+        "layout": "top-right"
+      },
+      {
+        "app": "explorer",
+        "label": "Eksplorator plików",
+        "open": "%USERPROFILE%\\Documents",
+        "layout": "bottom-right"
+      }
+    ],
+    "focus": "notepad"
+  },
+  "win-focus": {
+    "os": "windows",
+    "name": "Focus",
+    "icon": "🎯",
+    "color": "#10b981",
+    "description": "Jedno okno na środku, reszta schowana",
+    "hide_others": true,
+    "steps": [
+      {
+        "app": "notepad",
+        "label": "Notatnik",
+        "layout": "center"
+      }
+    ]
+  }
+}

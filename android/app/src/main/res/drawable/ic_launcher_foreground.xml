@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Laptop z oknami (108x108, bezpieczna strefa 66x66 na środku) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- ekran -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M32,36h44a3,3 0,0 1,3 3v27a3,3 0,0 1,-3 3h-44a3,3 0,0 1,-3 -3v-27a3,3 0,0 1,3 -3z" />
+    <!-- okna na ekranie -->
+    <path android:fillColor="#3B82F6"
+        android:pathData="M33,40h20v25h-20z" />
+    <path android:fillColor="#10B981"
+        android:pathData="M55,40h20v11.5h-20z" />
+    <path android:fillColor="#F59E0B"
+        android:pathData="M55,53.5h20v11.5h-20z" />
+    <!-- podstawa -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M24,71h60v1a3,3 0,0 1,-3 3h-54a3,3 0,0 1,-3 -3z" />
+</vector>

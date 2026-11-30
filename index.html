@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<link rel="manifest" href="/manifest.json">
+<title>Desk Remote</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #181b22; --card2: #1f232c; --text: #e8eaf0;
+    --muted: #8b91a1; --ok: #22c55e; --err: #ef4444; --line: #2a2f3a;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: max(16px, env(safe-area-inset-top)) 16px 24px;
+    min-height: 100vh;
+  }
+  header { display: flex; align-items: center; justify-content: space-between;
+           max-width: 1100px; margin: 0 auto 20px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: .2px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+         background: var(--muted); margin-right: 8px; vertical-align: middle; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .dot.off { background: var(--err); }
+  #status { color: var(--muted); font-size: 14px; }
+  main { max-width: 1100px; margin: 0 auto; }
+  .grid { display: grid; gap: 16px;
+          grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  .profile {
+    position: relative; border: 1px solid var(--line); border-radius: 18px;
+    background: linear-gradient(160deg, var(--card2), var(--card));
+    padding: 22px 20px; text-align: left; color: inherit; font: inherit;
+    cursor: pointer; min-height: 170px; overflow: hidden;
+    transition: transform .12s ease, border-color .2s;
+  }
+  .profile::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px;
+                     background: var(--accent, #64748b); }
+  .profile:active { transform: scale(.97); }
+  .profile.running { border-color: var(--accent); }
+  .profile.running::after {
+    content: ""; position: absolute; left: 0; bottom: 0; height: 3px; width: 40%;
+    background: var(--accent); animation: slide 1s linear infinite;
+  }
+  @keyframes slide { from { left: -40%; } to { left: 100%; } }
+  .icon { font-size: 40px; line-height: 1; }
+  .name { font-size: 22px; font-weight: 650; margin: 12px 0 4px; }
+  .desc { color: var(--muted); font-size: 14px; }
+  .apps { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .apps span { font-size: 12px; background: #ffffff12; padding: 3px 8px; border-radius: 99px; }
+  #log { margin-top: 24px; background: var(--card); border: 1px solid var(--line);
+         border-radius: 14px; padding: 14px 16px; display: none; }
+  #log h2 { font-size: 15px; margin: 0 0 8px; color: var(--muted); font-weight: 500; }
+  #log li { list-style: none; padding: 4px 0; font-size: 15px; }
+  #log ul { margin: 0; padding: 0; }
+  #log .e { color: var(--err); font-size: 13px; display: block; margin-left: 26px; }
+  .profile.add { background: transparent; border: 2px dashed var(--line); text-align: center;
+                 display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .profile.add::before { display: none; }
+  .msg { color: var(--muted); text-align: center; padding: 40px 0; }
+  input { background: var(--card); border: 1px solid var(--line); color: var(--text);
+          border-radius: 10px; padding: 12px; font: inherit; width: 100%; max-width: 360px; }
+  button.small { background: #3b82f6; color: #fff; border: 0; border-radius: 10px;
+                 padding: 12px 18px; font: inherit; margin-top: 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Desk Remote</h1>
+  <div id="status"><span class="dot" id="dot"></span><span id="statusText">Łączenie…</span></div>
+</header>
+<main>
+  <div class="grid" id="grid"></div>
+  <div id="log"><h2 id="logTitle"></h2><ul id="logList"></ul></div>
+</main>
+<script>
+(function () {
+  // Token: z adresu (?token=...) zapamiętujemy w pamięci tabletu
+  const qs = new URLSearchParams(location.search);
+  let token = qs.get("token");
+  try {
+    if (token) { localStorage.setItem("macRemoteToken", token); history.replaceState(null, "", "/"); }
+    else token = localStorage.getItem("macRemoteToken");
+  } catch (e) {}
+
+  const grid = document.getElementById("grid");
+  const dot = document.getElementById("dot");
+  const statusText = document.getElementById("statusText");
+  let busy = false;
+
+  function setStatus(ok, text) {
+    dot.className = "dot " + (ok ? "on" : "off");
+    statusText.textContent = text;
+  }
+
+  async function api(method, path, body) {
+    const r = await fetch(path, { method, headers: { "X-Token": token || "", "Content-Type": "application/json" },
+                                  body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { status: r.status });
+    return data;
+  }
+
+  function askToken() {
+    grid.innerHTML = "";
+    const box = document.createElement("div");
+    box.className = "msg";
+    box.innerHTML = '<p>Podaj token (wypisuje go serwer na komputerze):</p>';
+    const input = document.createElement("input");
+    input.placeholder = "token";
+    const btn = document.createElement("button");
+    btn.className = "small"; btn.textContent = "Zapisz";
+    btn.onclick = () => {
+      token = input.value.trim();
+      try { localStorage.setItem("macRemoteToken", token); } catch (e) {}
+      load();
+    };
+    box.append(input, document.createElement("br"), btn);
+    grid.append(box);
+  }
+
+  async function load() {
+    try {
+      const profiles = await api("GET", "/api/profiles");
+      setStatus(true, "Połączono");
+      render(profiles);
+    } catch (e) {
+      if (e.status === 401) { setStatus(false, "Brak autoryzacji"); askToken(); }
+      else { setStatus(false, "Brak połączenia"); grid.innerHTML = '<div class="msg">Nie mogę połączyć się z komputerem. Czy serwer działa?</div>'; }
+    }
+  }
+
+  function render(profiles) {
+    grid.innerHTML = "";
+    for (const p of profiles) {
+      const b = document.createElement("button");
+      b.className = "profile";
+      if (p.color) b.style.setProperty("--accent", p.color);
+      b.innerHTML = `<div class="icon"></div><div class="name"></div><div class="desc"></div><div class="apps"></div>`;
+      b.querySelector(".icon").textContent = p.icon || "🖥️";
+      b.querySelector(".name").textContent = p.name;
+      b.querySelector(".desc").textContent = p.description || "";
+      const apps = b.querySelector(".apps");
+      for (const a of p.apps) { const s = document.createElement("span"); s.textContent = a; apps.append(s); }
+      b.onclick = () => run(p, b);
+      grid.append(b);
+    }
+    const add = document.createElement("button");
+    add.className = "profile add";
+    add.innerHTML = '<div class="icon" style="color:#3b82f6">＋</div><div class="name" style="font-size:18px">Zapisz obecny układ</div><div class="desc">Ułóż okna na komputerze i kliknij tutaj</div>';
+    add.onclick = capture;
+    grid.append(add);
+  }
+
+  async function capture() {
+    if (busy) return;
+    const name = prompt("Nazwa nowego profilu (zapiszę okna widoczne teraz na komputerze):", "Work");
+    if (!name) return;
+    busy = true;
+    setStatus(true, "Odczytuję okna na komputerze…");
+    try {
+      const res = await api("POST", "/api/capture", { name });
+      showLog("zapisano „" + res.profile.name + "”", res.profile.apps.map(a => ({ step: a, ok: true })));
+      setStatus(true, "Zapisano: " + res.profile.name);
+      busy = false;
+      load();
+    } catch (e) {
+      setStatus(false, e.message);
+    } finally { busy = false; }
+  }
+
+  async function run(p, el) {
+    if (busy) return;
+    busy = true; el.classList.add("running");
+    setStatus(true, "Uruchamiam: " + p.name + "…");
+    try {
+      const res = await api("POST", "/api/run/" + encodeURIComponent(p.id));
+      showLog(p.name, res.log);
+      setStatus(true, res.ok ? "Gotowe: " + p.name : "Gotowe z błędami");
+      if (navigator.vibrate) navigator.vibrate(res.ok ? 40 : [40, 60, 40]);
+    } catch (e) {
+      setStatus(false, e.message);
+    } finally {
+      busy = false; el.classList.remove("running");
+    }
+  }
+
+  function showLog(name, log) {
+    const box = document.getElementById("log");
+    document.getElementById("logTitle").textContent = "Ostatnie uruchomienie: " + name;
+    const ul = document.getElementById("logList");
+    ul.innerHTML = "";
+    for (const s of log) {
+      const li = document.createElement("li");
+      li.textContent = (s.ok ? "✅ " : "❌ ") + s.step;
+      if (s.error) { const e = document.createElement("span"); e.className = "e"; e.textContent = s.error; li.append(e); }
+      ul.append(li);
+    }
+    box.style.display = "block";
+  }
+
+  load();
+  setInterval(() => { if (!busy) api("GET", "/api/profiles").then(() => setStatus(true, statusText.textContent.startsWith("Gotowe") ? statusText.textContent : "Połączono")).catch(() => setStatus(false, "Brak połączenia")); }, 15000);
+})();
+</script>
+</body>
+</html>

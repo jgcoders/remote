@@ -1,0 +1,12 @@
+# Serwer - token parowania i pliki robocze
+.token
+__pycache__/
+*.pyc
+profiles.json.bak
+profiles.json.tmp
+server.log
+server.log.old
+
+# System
+.DS_Store
+Thumbs.db
