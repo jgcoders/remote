@@ -1,5 +1,8 @@
 """Backend testowy (--dry-run): nic nie uruchamia, tylko wypisuje, co by zrobił."""
+import random
 import socket
+
+from pngenc import encode_png
 
 SAMPLE_WINDOWS = {
     "mac": [
@@ -31,6 +34,8 @@ class FakeBackend:
 
     def __init__(self, os_name="mac"):
         self.os_name = os_name
+        self._media = {"volume": 40, "muted": False,
+                       "track": {"title": "Midnight City", "artist": "M83", "playing": True, "app": "Spotify"}}
 
     def _log(self, *a):
         print("  [dry-run]", *a)
@@ -62,6 +67,46 @@ class FakeBackend:
     def ask_pairing(self, device):
         self._log(f"parowanie z '{device}' - automatycznie zaakceptowane")
         return True
+
+    def media_state(self):
+        return {**self._media, "track": dict(self._media["track"])}
+
+    def media_action(self, action, value=None):
+        self._log("muzyka:", action, "" if value is None else value)
+        m = self._media
+        if action == "playpause":
+            m["track"]["playing"] = not m["track"]["playing"]
+        elif action in ("next", "prev"):
+            m["track"]["title"] = "Następny utwór" if action == "next" else "Poprzedni utwór"
+        elif action == "set_volume":
+            m["volume"], m["muted"] = max(0, min(100, int(value))), False
+        elif action in ("volume_up", "volume_down"):
+            step = int(value or 6) * (1 if action == "volume_up" else -1)
+            m["volume"], m["muted"] = max(0, min(100, m["volume"] + step)), False
+        elif action == "mute":
+            m["muted"] = not m["muted"]
+        else:
+            raise ValueError(f"Nieznana akcja: {action}")
+
+    def stats(self):
+        return {"cpu": random.randint(5, 40), "ram": 61, "ram_total_gb": 16,
+                "battery": {"percent": 84, "charging": False} if self.os_name == "mac" else None,
+                "disk_free_gb": 120, "disk_total_gb": 500, "uptime_s": 3 * 86400 + 5 * 3600}
+
+    def quick_action(self, action, text=None):
+        self._log("akcja:", action, repr(text) if text is not None else "")
+        if action == "clipboard_get":
+            return {"text": getattr(self, "_clip", "Tekst ze schowka komputera")}
+        if action == "clipboard_set":
+            self._clip = text or ""
+        elif action not in ("lock", "display_off", "sleep"):
+            raise ValueError(f"Nieznana akcja: {action}")
+        return {}
+
+    def screenshot(self):
+        w, h = 320, 180  # gradient zamiast prawdziwego ekranu
+        rows = [bytes(v for x in range(w) for v in (x * 255 // w, y * 255 // h, 160)) for y in range(h)]
+        return encode_png(w, h, rows), "image/png"
 
     def advertise(self, port, ip):
         return None

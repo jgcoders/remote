@@ -25,6 +25,50 @@ Można za to odpalić jednocześnie „Work” na Macu i „Work” na PC, stuka
 - **Dodanie komputera:** przycisk **＋** u góry. Kolejność połówek = kolejność dodania.
 - **⋯ w nagłówku połowy:** odśwież, zapisz układ, połącz ponownie (nowe parowanie), usuń z tabletu.
 
+## Stan komputera i szybkie akcje
+W nagłówku każdej połówki ekranu jest linijka ze stanem komputera, odświeżana co 5 sekund:
+
+```
+CPU 23%  ·  RAM 61% z 16 GB  ·  🔋 84% ⚡  ·  💾 120 GB wolne  ·  ⏱ 3 d 5 h
+```
+
+Robi się pomarańczowa, gdy coś wymaga uwagi: procesor ≥ 85%, pamięć ≥ 90%, mniej niż 10 GB
+na dysku albo bateria poniżej 20% bez ładowania. Bateria pokazuje się tylko w laptopach.
+
+Nad paskiem muzyki jest rząd **szybkich akcji** (przewijany w bok):
+
+| Akcja | Mac | Windows |
+|---|---|---|
+| 🔒 Zablokuj | skrót Ctrl+Cmd+Q | blokada jak Win+L |
+| 🌙 Wygaś ekran | wygaszenie monitora | wyłączenie monitora |
+| 😴 Uśpij | uśpienie (po potwierdzeniu) | uśpienie (po potwierdzeniu) |
+| 📸 Zrzut ekranu | podgląd na tablecie, opcja „Zapisz w galerii” | to samo, wszystkie monitory |
+| 📤 Wyślij schowek | tekst ze schowka tabletu trafia do schowka komputera | to samo |
+| 📥 Pobierz schowek | tekst ze schowka komputera trafia do schowka tabletu | to samo |
+
+**Uprawnienia na Macu:** blokada działa przez „Dostępność” (już nadaną). **Zrzut ekranu wymaga
+uprawnienia „Nagrywanie ekranu”** dla Pythona: Ustawienia systemowe → Prywatność i ochrona →
+Nagrywanie ekranu i dźwięku → dodaj tę samą ścieżkę Pythona co w „Dostępności”. Bez tego zrzut
+pokaże tylko tapetę.
+
+API: `GET /api/stats`, `GET /api/screenshot` (obraz PNG/JPEG) i `POST /api/action` z
+`{"action": "lock|display_off|sleep|clipboard_get|clipboard_set", "text": "..."}`.
+
+## Muzyka i głośność
+Na dole każdej połówki ekranu jest pasek sterowania muzyką tego komputera:
+
+- **⏮ ⏯ ⏭**: poprzedni utwór, odtwarzanie/pauza, następny. Działa jak klawisze multimedialne
+  na klawiaturze, więc z każdym odtwarzaczem: Spotify, Muzyka (Apple Music), YouTube w przeglądarce…
+- **suwak głośności** i przycisk **wyciszenia** 🔊/🔇: głośność całego systemu.
+- **co teraz gra:** na Macu ze Spotify albo z aplikacji Muzyka, na Windows ze Spotify.
+  Inne odtwarzacze da się sterować, ale ich utwór się nie wyświetla.
+
+Na Macu klawisze multimedialne wymagają tego samego uprawnienia „Dostępność” co przesuwanie okien.
+Przy pierwszym odczycie utworu macOS zapyta o dostęp do Spotify lub Muzyki: kliknij „Pozwól”.
+
+API (dla własnych skryptów): `GET /api/media` zwraca stan, a `POST /api/media` z
+`{"action": "playpause|next|prev|volume_up|volume_down|mute|set_volume", "value": 0-100}` wykonuje akcję.
+
 ## 1. Uruchomienie na Macu
 
 Wymagany jest tylko `python3`. Jeśli go nie ma, macOS zaproponuje instalację

@@ -25,7 +25,9 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.ConnectException
@@ -44,6 +46,11 @@ class Computer(var name: String, var os: String, var api: MacApi) {
     var unauthorized = false
     var logTitle: String = ""
     var logLines: List<LogLine> = emptyList()
+    var media: MediaState? = null
+    var mediaSupported = true
+    var draggingVolume = false
+    var stats: Stats? = null
+    var statsSupported = true
 }
 
 data class LogLine(val text: String, val color: Int = C.TEXT, val size: Float = 15f, val indent: Boolean = false)
@@ -67,16 +74,25 @@ class MainActivity : Activity() {
     private var lastFound: List<FoundMac> = emptyList()
 
     // Ekran profili
-    private class Pane(val grid: GridLayout, val log: LinearLayout, val dot: View, val status: TextView)
+    private class Pane(val grid: GridLayout, val log: LinearLayout, val dot: View, val status: TextView,
+                       val stats: TextView, val media: MediaViews)
+
+    private class MediaViews(val track: TextView, val controls: View, val play: TextView, val mute: TextView,
+                             val seek: SeekBar, val volText: TextView)
     private val panes = HashMap<String, Pane>()
     private var panesBox: LinearLayout? = null
     private val running = HashSet<String>() // "komputer|profil"
     private var onDashboard = false
 
+    private var tick = 0
     private val healthCheck = object : Runnable {
         override fun run() {
-            refreshAll(quiet = true)
-            main.postDelayed(this, 10_000)
+            if (tick++ % 2 == 0) refreshAll(quiet = true)
+            for (c in computers.toList()) {
+                refreshMedia(c)
+                refreshStats(c)
+            }
+            main.postDelayed(this, 5_000)
         }
     }
 
@@ -509,6 +525,11 @@ class MainActivity : Activity() {
         val status = text(c.statusMsg, 13f, if (c.statusColor == C.ERR) C.ERR else C.MUTED).apply { maxLines = 2 }
         sub.addView(status)
         texts.addView(sub)
+        val statsLine = text("", 12f, C.MUTED).apply {
+            setPadding(0, dp(3), 0, 0)
+            visibility = View.GONE
+        }
+        texts.addView(statsLine)
         header.addView(texts, lp(0, WRAP, 1f))
         header.addView(iconButton("⋯") { showComputerMenu(c) }, lp(WRAP, WRAP))
         pane.addView(header)
@@ -532,9 +553,20 @@ class MainActivity : Activity() {
         scroll.addView(inner, ViewGroup.LayoutParams(MATCH, WRAP))
         pane.addView(scroll, lp(MATCH, 0, 1f))
 
-        panes[c.key] = Pane(grid, log, dot, status)
+        // --- szybkie akcje
+        pane.addView(divider(), lp(MATCH, 1))
+        pane.addView(quickActionsRow(c), lp(MATCH, WRAP))
+
+        // --- pasek muzyki i głośności (zawsze widoczny na dole połowy)
+        pane.addView(divider(), lp(MATCH, 1))
+        val (bar, mediaViews) = mediaBar(c)
+        pane.addView(bar, lp(MATCH, WRAP))
+
+        panes[c.key] = Pane(grid, log, dot, status, statsLine, mediaViews)
         fillGrid(c)
         renderLog(c)
+        renderMedia(c)
+        renderStats(c)
         return pane
     }
 
@@ -709,6 +741,333 @@ class MainActivity : Activity() {
                 root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             }
             renderLog(c)
+        }
+    }
+
+    // ------------------------------------------------------------------ stan komputera
+
+    private fun formatUptime(sec: Long): String {
+        val d = sec / 86_400
+        val h = (sec % 86_400) / 3_600
+        val m = (sec % 3_600) / 60
+        return when {
+            d > 0 -> "$d d $h h"
+            h > 0 -> "$h h $m min"
+            else -> "$m min"
+        }
+    }
+
+    private fun renderStats(c: Computer) {
+        val v = panes[c.key]?.stats ?: return
+        val st = c.stats
+        if (!c.statsSupported || st == null) {
+            v.visibility = View.GONE
+            return
+        }
+        val parts = ArrayList<String>()
+        st.cpu?.let { parts += "CPU $it%" }
+        st.ram?.let { parts += "RAM $it%" + (st.ramTotalGb?.let { t -> " z $t GB" } ?: "") }
+        st.battery?.let { parts += "🔋 ${it.percent}%" + if (it.charging) " ⚡" else "" }
+        st.diskFreeGb?.let { parts += "💾 $it GB wolne" }
+        st.uptimeS?.let { parts += "⏱ ${formatUptime(it)}" }
+        v.text = parts.joinToString("   ·   ")
+        val warn = (st.cpu ?: 0) >= 85 || (st.ram ?: 0) >= 90 || (st.diskFreeGb ?: 999) < 10 ||
+            st.battery?.let { it.percent < 20 && !it.charging } == true
+        v.setTextColor(if (warn) C.WARN else C.MUTED)
+        v.visibility = View.VISIBLE
+    }
+
+    private fun refreshStats(c: Computer) {
+        if (!c.statsSupported) return
+        bg({ c.api.stats() }) { r ->
+            if (c !in computers) return@bg
+            r.onSuccess {
+                c.stats = it
+                renderStats(c)
+            }.onFailure { e ->
+                if (e is ApiException && e.code == 404) {
+                    c.statsSupported = false
+                    renderStats(c)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ szybkie akcje
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun quickActionsRow(c: Computer): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        fun chip(label: String, onClick: () -> Unit) = text(label, 14f).apply {
+            background = rounded(C.CARD2, 99, C.LINE)
+            foreground = ripple(99)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            isClickable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onClick()
+            }
+        }
+        val chips = listOf(
+            chip("🔒 Zablokuj") { quick(c, "lock", "🔒 Zablokowano „${c.name}”") },
+            chip("🌙 Wygaś ekran") { quick(c, "display_off", "🌙 Ekran „${c.name}” wygaszony") },
+            chip("😴 Uśpij") {
+                AlertDialog.Builder(this)
+                    .setTitle("Uśpić „${c.name}”?")
+                    .setMessage("Komputer przejdzie w stan uśpienia. Tablet straci z nim połączenie, " +
+                        "dopóki go nie wybudzisz (klawiszem albo otwierając klapę).")
+                    .setNegativeButton("Anuluj", null)
+                    .setPositiveButton("Uśpij") { _, _ -> quick(c, "sleep", "😴 Usypiam „${c.name}”…") }
+                    .show()
+            },
+            chip("📸 Zrzut ekranu") { takeScreenshot(c) },
+            chip("📤 Wyślij schowek") { sendClipboard(c) },
+            chip("📥 Pobierz schowek") { fetchClipboard(c) },
+        )
+        chips.forEachIndexed { i, ch ->
+            row.addView(ch, lp(WRAP, WRAP).apply { if (i > 0) leftMargin = dp(8) })
+        }
+        return android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        }
+    }
+
+    private fun quick(c: Computer, action: String, okMessage: String) {
+        bg({ c.api.action(action) }) { r ->
+            r.onSuccess { toast(okMessage) }
+                .onFailure { e -> toast(actionError(e)) }
+        }
+    }
+
+    private fun actionError(e: Throwable): String =
+        if (e is ApiException && e.code == 404) "Zaktualizuj server.py na tym komputerze" else "❌ " + friendlyError(e)
+
+    private fun preview(t: String) = t.trim().replace(Regex("\\s+"), " ").let { if (it.length > 60) it.take(60) + "…" else it }
+
+    private fun sendClipboard(c: Computer) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        if (text.isNullOrEmpty()) {
+            toast("Schowek tabletu jest pusty - skopiuj najpierw jakiś tekst")
+            return
+        }
+        bg({ c.api.action("clipboard_set", text) }) { r ->
+            r.onSuccess { toast("📤 Wysłano do „${c.name}”: ${preview(text)}") }
+                .onFailure { e -> toast(actionError(e)) }
+        }
+    }
+
+    private fun fetchClipboard(c: Computer) {
+        bg({ c.api.action("clipboard_get") ?: "" }) { r ->
+            r.onSuccess { text ->
+                if (text.isEmpty()) {
+                    toast("Schowek na „${c.name}” jest pusty (albo nie zawiera tekstu)")
+                } else {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Desk Remote", text))
+                    toast("📥 Skopiowano z „${c.name}”: ${preview(text)}")
+                }
+            }.onFailure { e -> toast(actionError(e)) }
+        }
+    }
+
+    private fun takeScreenshot(c: Computer) {
+        toast("📸 Robię zrzut ekranu „${c.name}”…")
+        bg({
+            val bytes = c.api.screenshot()
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw ApiException(0, "Nie udało się odczytać obrazu")
+            bytes to bmp
+        }) { r ->
+            r.onSuccess { (bytes, bmp) -> showScreenshot(c, bytes, bmp) }
+                .onFailure { e -> toast(actionError(e)) }
+        }
+    }
+
+    private fun showScreenshot(c: Computer, bytes: ByteArray, bmp: android.graphics.Bitmap) {
+        val dialog = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF000000.toInt())
+        }
+        box.addView(android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setOnClickListener { dialog.dismiss() }
+        }, lp(MATCH, 0, 1f))
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(16))
+        }
+        bar.addView(text("${label(c)}  ·  ${bmp.width}×${bmp.height}", 14f, C.MUTED), lp(0, WRAP, 1f))
+        bar.addView(iconButton("⟳") {
+            dialog.dismiss()
+            takeScreenshot(c)
+        }, lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+        if (Build.VERSION.SDK_INT >= 29) {
+            bar.addView(primaryButton("Zapisz w galerii") { saveToGallery(c, bytes) },
+                lp(WRAP, WRAP).apply { rightMargin = dp(8) })
+        }
+        bar.addView(iconButton("✕") { dialog.dismiss() }, lp(WRAP, WRAP))
+        box.addView(bar, lp(MATCH, WRAP))
+        dialog.setContentView(box)
+        dialog.show()
+    }
+
+    private fun saveToGallery(c: Computer, bytes: ByteArray) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val png = bytes.size > 3 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+        val safeName = c.name.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "DeskRemote_${safeName}_$stamp." + if (png) "png" else "jpg")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, if (png) "image/png" else "image/jpeg")
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/Desk Remote")
+        }
+        runCatching {
+            val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("brak dostępu do galerii")
+            contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("nie można zapisać pliku")
+        }.onSuccess { toast("Zapisano w Galerii: Obrazy / Desk Remote") }
+            .onFailure { toast("Nie udało się zapisać: ${it.message}") }
+    }
+
+    // ------------------------------------------------------------------ muzyka i głośność
+
+    private fun mediaBar(c: Computer): Pair<View, MediaViews> {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(12))
+            setBackgroundColor(C.CARD2)
+        }
+        val track = text("", 13f, C.MUTED).apply {
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(2), 0, 0, dp(8))
+        }
+        bar.addView(track, lp(MATCH, WRAP))
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun btn(label: String, action: String) = iconButton(label) { mediaAction(c, action) }.apply {
+            minWidth = dp(46)
+            minHeight = dp(44)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        row.addView(btn("⏮", "prev"), lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+        val play = btn("⏯", "playpause")
+        row.addView(play, lp(WRAP, WRAP).apply { rightMargin = dp(6) })
+        row.addView(btn("⏭", "next"), lp(WRAP, WRAP).apply { rightMargin = dp(14) })
+        val mute = btn("🔊", "mute")
+        row.addView(mute, lp(WRAP, WRAP))
+
+        val volText = text("–", 13f, C.MUTED).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            minWidth = dp(40)
+        }
+        val seek = SeekBar(this).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(C.ACCENT)
+            thumbTintList = ColorStateList.valueOf(C.ACCENT)
+            progressBackgroundTintList = ColorStateList.valueOf(C.LINE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                private val send = Runnable { mediaAction(c, "set_volume", progress, quiet = true) }
+                override fun onProgressChanged(sb: SeekBar, value: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    volText.text = "$value%"
+                    main.removeCallbacks(send)
+                    main.postDelayed(send, 150)  // nie zasypujemy komputera zapytaniami podczas przesuwania
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) {
+                    c.draggingVolume = true
+                }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    c.draggingVolume = false
+                    main.removeCallbacks(send)
+                    mediaAction(c, "set_volume", sb.progress, quiet = true)
+                }
+            })
+        }
+        row.addView(seek, lp(0, WRAP, 1f))
+        row.addView(volText, lp(WRAP, WRAP))
+        bar.addView(row, lp(MATCH, WRAP))
+        return bar to MediaViews(track, row, play, mute, seek, volText)
+    }
+
+    private fun renderMedia(c: Computer) {
+        val v = panes[c.key]?.media ?: return
+        if (!c.mediaSupported) {
+            v.track.text = "Zaktualizuj server.py na tym komputerze, aby sterować muzyką"
+            v.controls.visibility = View.GONE
+            return
+        }
+        v.controls.visibility = View.VISIBLE
+        val m = c.media
+        if (m == null) {
+            v.track.text = "♪  Łączenie…"
+            return
+        }
+        val t = m.track
+        v.track.text = when {
+            t == null -> "♪  Przyciski działają z każdym odtwarzaczem (Spotify, Muzyka, YouTube…)"
+            t.title.isBlank() -> "♪  ${t.app}: wstrzymane"
+            else -> "♪  ${t.title}" + (if (t.artist.isNotBlank()) "  —  ${t.artist}" else "") +
+                (if (t.app.isNotBlank()) "   ·  ${t.app}" else "")
+        }
+        v.track.setTextColor(if (t?.playing == true) C.TEXT else C.MUTED)
+        v.play.text = when (t?.playing) {
+            true -> "⏸"
+            false -> "▶"
+            null -> "⏯"
+        }
+        v.mute.text = if (m.muted || m.volume == 0) "🔇" else if (m.volume < 40) "🔉" else "🔊"
+        if (!c.draggingVolume) {
+            v.seek.progress = m.volume
+            v.volText.text = if (m.muted) "wycisz." else "${m.volume}%"
+        }
+        v.seek.alpha = if (m.muted) 0.5f else 1f
+    }
+
+    private fun refreshMedia(c: Computer) {
+        if (!c.mediaSupported || c.draggingVolume) return
+        bg({ c.api.media() }) { r ->
+            if (c !in computers) return@bg
+            r.onSuccess { m ->
+                c.media = m
+                renderMedia(c)
+            }.onFailure { e ->
+                if (e is ApiException && e.code == 404) {
+                    c.mediaSupported = false  // stara wersja serwera
+                    renderMedia(c)
+                }
+            }
+        }
+    }
+
+    private fun mediaAction(c: Computer, action: String, value: Int? = null, quiet: Boolean = false) {
+        if (!quiet) root.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        bg({ c.api.mediaAction(action, value) }) { r ->
+            if (c !in computers) return@bg
+            r.onSuccess { m ->
+                c.media = m
+                renderMedia(c)
+            }.onFailure { e ->
+                if (e is ApiException && e.code == 404) {
+                    c.mediaSupported = false
+                    renderMedia(c)
+                } else {
+                    setComputerStatus(c, C.ERR, friendlyError(e))
+                }
+            }
         }
     }
 

@@ -1,8 +1,12 @@
 """Sterowanie oknami na macOS (AppleScript / JXA). Tylko biblioteka standardowa."""
 import json
 import os
+import re
+import shutil
 import socket
 import subprocess
+import tempfile
+import time
 
 # JXA: widoczny obszar (bez paska menu i Docka) każdego ekranu,
 # w układzie współrzędnych System Events (początek w lewym górnym rogu ekranu głównego).
@@ -204,6 +208,22 @@ class MacBackend:
         except Exception:
             return False  # "Odrzuć" albo błąd
 
+    def media_state(self):
+        """{"volume": 0-100, "muted": bool, "track": {...} albo None}"""
+        return _mac_media_state()
+
+    def media_action(self, action, value=None):
+        _mac_media_action(action, value)
+
+    def stats(self):
+        return _mac_stats()
+
+    def quick_action(self, action, text=None):
+        return _mac_quick_action(action, text)
+
+    def screenshot(self):
+        return _mac_screenshot()
+
     def advertise(self, port, ip):
         """Ogłasza serwer przez Bonjour (dns-sd jest wbudowany w macOS)."""
         try:
@@ -215,3 +235,173 @@ class MacBackend:
         except Exception as e:
             print("Nie udało się włączyć Bonjour:", e)
             return None
+
+
+# --------------------------------------------------------------------------
+# Muzyka i głośność
+# --------------------------------------------------------------------------
+
+# Systemowe klawisze multimedialne (jak na klawiaturze Maca) - działają z każdym odtwarzaczem:
+# Spotify, Muzyka, YouTube w przeglądarce... Wymaga uprawnienia „Dostępność”.
+MEDIA_KEY_JXA = r'''
+ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
+function run(argv) {
+  var code = parseInt(argv[0], 10);
+  [true, false].forEach(function (down) {
+    var flags = down ? 0xa00 : 0xb00;
+    var data1 = (code << 16) | ((down ? 0xa : 0xb) << 8);
+    var ev = $.NSEvent.otherEventWithTypeLocationModifierFlagsTimestampWindowNumberContextSubtypeData1Data2(
+      14, $.NSMakePoint(0, 0), flags, 0, 0, null, 8, data1, -1);
+    $.CGEventPost($.kCGHIDEventTap, ev.CGEvent);
+  });
+  return "ok";
+}
+'''
+NX_KEYTYPE = {"playpause": 16, "next": 17, "prev": 18}
+
+VOLUME_GET_AS = r'''
+set s to get volume settings
+return ((output volume of s) as text) & tab & ((output muted of s) as text)
+'''
+
+# Co gra - Spotify albo Muzyka. "run script" kompiluje się dopiero, gdy aplikacja działa,
+# więc macOS nie pyta o aplikacje, których nie masz.
+NOW_PLAYING_AS = r'''
+on probe(bid, appLabel)
+  if application id bid is running then
+    try
+      set r to run script "tell application id \"" & bid & "\"
+        if player state is stopped then return \"\"
+        set t to current track
+        return (name of t) & tab & (artist of t) & tab & (player state as text)
+      end tell"
+      if r is not "" then return r & tab & appLabel
+    end try
+  end if
+  return ""
+end probe
+
+set r to probe("com.spotify.client", "Spotify")
+if r is "" then set r to probe("com.apple.Music", "Muzyka")
+return r
+'''
+
+
+def _mac_media_state():
+    vol, muted = 0, False
+    try:
+        v, m = osascript(VOLUME_GET_AS, timeout=10).split("\t")
+        vol, muted = int(float(v)), m.strip() == "true"
+    except Exception:
+        pass
+    track = None
+    try:
+        out = osascript(NOW_PLAYING_AS, timeout=10)
+        if out:
+            parts = out.split("\t")
+            if len(parts) >= 4:
+                track = {"title": parts[0], "artist": parts[1],
+                         "playing": parts[2] == "playing", "app": parts[3]}
+    except Exception:
+        pass
+    return {"volume": vol, "muted": muted, "track": track}
+
+
+def _mac_media_action(action, value=None):
+    if action in NX_KEYTYPE:
+        osascript(MEDIA_KEY_JXA, [NX_KEYTYPE[action]], lang="JavaScript")
+    elif action == "set_volume":
+        osascript(f"set volume output volume {max(0, min(100, int(value)))} without output muted")
+    elif action in ("volume_up", "volume_down"):
+        step = int(value or 6) * (1 if action == "volume_up" else -1)
+        osascript("set v to output volume of (get volume settings)\n"
+                  f"set volume output volume (v + {step}) without output muted")
+    elif action == "mute":
+        osascript("set volume output muted not (output muted of (get volume settings))")
+    else:
+        raise ValueError(f"Nieznana akcja: {action}")
+
+
+
+# --------------------------------------------------------------------------
+# Stan komputera i szybkie akcje
+# --------------------------------------------------------------------------
+
+def _run(cmd, timeout=10, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw).stdout
+
+
+def _mac_stats():
+    st = {}
+    try:  # CPU: suma %CPU procesów / liczba rdzeni (szybkie, bez czekania)
+        total = sum(float(x) for x in _run(["ps", "-A", "-o", "%cpu="]).split() if x.replace(".", "", 1).isdigit())
+        st["cpu"] = round(min(100.0, total / (os.cpu_count() or 1)))
+    except Exception:
+        pass
+    try:  # RAM: aktywna + „wired” + skompresowana, jak „Użycie pamięci” w Monitorze aktywności
+        vm = _run(["vm_stat"])
+        page = int(re.search(r"page size of (\d+)", vm).group(1))
+        pages = {k.strip(): int(v.strip().rstrip(".")) for k, v in re.findall(r"^(.+?):\s+(\d+)\.?$", vm, re.M)}
+        used = (pages.get("Pages active", 0) + pages.get("Pages wired down", 0)
+                + pages.get("Pages occupied by compressor", 0)) * page
+        total = int(_run(["sysctl", "-n", "hw.memsize"]).strip())
+        st["ram"] = round(used / total * 100)
+        st["ram_total_gb"] = round(total / 1024 ** 3)
+    except Exception:
+        pass
+    try:  # bateria (MacBook); na Macu stacjonarnym jej nie ma
+        out = _run(["pmset", "-g", "batt"])
+        m = re.search(r"(\d+)%;\s*([\w ]+);", out)
+        if m:
+            state = m.group(2).strip()
+            st["battery"] = {"percent": int(m.group(1)),
+                             "charging": state in ("charging", "charged", "finishing charge") or "AC Power" in out}
+    except Exception:
+        pass
+    try:
+        du = shutil.disk_usage("/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/")
+        st["disk_free_gb"] = round(du.free / 1024 ** 3)
+        st["disk_total_gb"] = round(du.total / 1024 ** 3)
+    except Exception:
+        pass
+    try:
+        boot = int(re.search(r"sec = (\d+)", _run(["sysctl", "-n", "kern.boottime"])).group(1))
+        st["uptime_s"] = int(time.time() - boot)
+    except Exception:
+        pass
+    return st
+
+
+def _mac_quick_action(action, text=None):
+    env = {**os.environ, "LC_CTYPE": "UTF-8", "LANG": "en_US.UTF-8"}  # polskie znaki w schowku
+    if action == "lock":
+        # Ctrl+Cmd+Q - systemowy skrót „Zablokuj ekran”
+        osascript('tell application "System Events" to keystroke "q" using {control down, command down}')
+    elif action == "display_off":
+        subprocess.run(["pmset", "displaysleepnow"], check=True)
+    elif action == "sleep":
+        subprocess.Popen(["/bin/sh", "-c", "sleep 1; pmset sleepnow"])  # najpierw odpowiedź do tabletu
+    elif action == "clipboard_get":
+        return {"text": _run(["pbpaste"], env=env)}
+    elif action == "clipboard_set":
+        subprocess.run(["pbcopy"], input=text or "", text=True, env=env, check=True)
+    else:
+        raise ValueError(f"Nieznana akcja: {action}")
+    return {}
+
+
+def _mac_screenshot():
+    """JPEG zmniejszony do 1600 px. Wymaga uprawnienia „Nagrywanie ekranu” dla Pythona."""
+    fd, path = tempfile.mkstemp(suffix=".jpg")
+    os.close(fd)
+    try:
+        subprocess.run(["screencapture", "-x", "-t", "jpg", path], check=True, timeout=15)
+        subprocess.run(["sips", "-Z", "1600", path], capture_output=True, timeout=15)
+        with open(path, "rb") as f:
+            return f.read(), "image/jpeg"
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass

@@ -6,11 +6,15 @@ Aplikację w profilu identyfikuje nazwa pliku .exe bez rozszerzenia, np. "msedge
 """
 import ctypes
 import os
+import shutil
 import socket
+import threading
 import subprocess
 import time
 from ctypes import wintypes
 from pathlib import Path
+
+from pngenc import encode_png
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -52,6 +56,7 @@ _proto(user32.IsZoomed, BOOL, HWND)
 _proto(user32.GetWindow, HWND, HWND, UINT)
 _proto(user32.GetWindowLongW, ctypes.c_long, HWND, ctypes.c_int)
 _proto(user32.GetWindowTextLengthW, ctypes.c_int, HWND)
+_proto(user32.GetWindowTextW, ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)
 _proto(user32.GetClassNameW, ctypes.c_int, HWND, wintypes.LPWSTR, ctypes.c_int)
 _proto(user32.GetWindowThreadProcessId, DWORD, HWND, ctypes.POINTER(DWORD))
 _proto(user32.GetWindowRect, BOOL, HWND, ctypes.POINTER(RECT))
@@ -109,6 +114,259 @@ SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
 SKIP_EXES = {"applicationframehost", "textinputhost", "shellexperiencehost",
              "startmenuexperiencehost", "searchhost", "searchapp", "lockapp",
              "systemsettings", "widgets", "gamebar"}
+
+
+# --------------------------------------------------------------------------
+# Głośność: Core Audio (IAudioEndpointVolume) przez surowe wywołania COM
+# --------------------------------------------------------------------------
+ole32 = ctypes.WinDLL("ole32")
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8)]
+
+
+_proto(ole32.CoInitializeEx, ctypes.c_long, ctypes.c_void_p, DWORD)
+_proto(ole32.CoUninitialize, None)
+_proto(ole32.CLSIDFromString, ctypes.c_long, wintypes.LPCWSTR, ctypes.POINTER(GUID))
+_proto(ole32.CoCreateInstance, ctypes.c_long, ctypes.POINTER(GUID), ctypes.c_void_p, DWORD,
+       ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))
+
+
+def _guid(s):
+    g = GUID()
+    ole32.CLSIDFromString(s, ctypes.byref(g))
+    return g
+
+
+CLSID_MMDeviceEnumerator = _guid("{BCDE0395-E52F-467C-8E3D-C4579291692E}")
+IID_IMMDeviceEnumerator = _guid("{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+IID_IAudioEndpointVolume = _guid("{5CDF2C82-841E-4546-9722-0CF74078229A}")
+CLSCTX_ALL = 23
+
+
+def _vcall(obj, index, *argtypes):
+    """Metoda nr [index] z tablicy wirtualnej obiektu COM."""
+    vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+    return lambda *a: fn(obj, *a)
+
+
+def _check(hr, what):
+    if hr < 0:
+        raise OSError(f"{what}: błąd 0x{hr & 0xFFFFFFFF:08X}")
+
+
+class _EndpointVolume:
+    """with _EndpointVolume() as v: v.get(), v.set(0.5), v.muted(), v.set_mute(True)"""
+
+    def __enter__(self):
+        ole32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED (każdy wątek HTTP osobno)
+        self._objs = []
+        enum = ctypes.c_void_p()
+        _check(ole32.CoCreateInstance(ctypes.byref(CLSID_MMDeviceEnumerator), None, CLSCTX_ALL,
+                                      ctypes.byref(IID_IMMDeviceEnumerator), ctypes.byref(enum)),
+               "MMDeviceEnumerator")
+        self._objs.append(enum)
+        dev = ctypes.c_void_p()
+        # IMMDeviceEnumerator::GetDefaultAudioEndpoint(eRender=0, eMultimedia=1)
+        _check(_vcall(enum, 4, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(
+            0, 1, ctypes.byref(dev)), "Brak domyślnego urządzenia audio")
+        self._objs.append(dev)
+        vol = ctypes.c_void_p()
+        # IMMDevice::Activate(IID_IAudioEndpointVolume, CLSCTX_ALL, NULL, &vol)
+        _check(_vcall(dev, 3, ctypes.POINTER(GUID), DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+            ctypes.byref(IID_IAudioEndpointVolume), CLSCTX_ALL, None, ctypes.byref(vol)), "IAudioEndpointVolume")
+        self._objs.append(vol)
+        self.vol = vol
+        return self
+
+    def __exit__(self, *exc):
+        for o in reversed(self._objs):
+            if o:
+                _vcall(o, 2)()  # IUnknown::Release
+        ole32.CoUninitialize()
+
+    def get(self):
+        f = ctypes.c_float()
+        _check(_vcall(self.vol, 9, ctypes.POINTER(ctypes.c_float))(ctypes.byref(f)), "GetMasterVolume")
+        return f.value
+
+    def set(self, level):
+        _check(_vcall(self.vol, 7, ctypes.c_float, ctypes.c_void_p)(
+            ctypes.c_float(max(0.0, min(1.0, level))), None), "SetMasterVolume")
+
+    def muted(self):
+        b = BOOL()
+        _check(_vcall(self.vol, 15, ctypes.POINTER(BOOL))(ctypes.byref(b)), "GetMute")
+        return bool(b.value)
+
+    def set_mute(self, on):
+        _check(_vcall(self.vol, 14, BOOL, ctypes.c_void_p)(bool(on), None), "SetMute")
+
+
+# Wirtualne klawisze multimedialne - działają z każdym odtwarzaczem (Spotify, YouTube, Groove...)
+VK_MEDIA = {"playpause": 0xB3, "next": 0xB0, "prev": 0xB1}
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x1, 0x2
+
+
+def _press(vk):
+    user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY, 0)
+    user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0)
+
+
+# --------------------------------------------------------------------------
+# Stan komputera, szybkie akcje, schowek, zrzut ekranu
+# --------------------------------------------------------------------------
+gdi32 = ctypes.WinDLL("gdi32")
+powrprof = ctypes.WinDLL("powrprof")
+
+
+class FILETIME(ctypes.Structure):
+    _fields_ = [("lo", DWORD), ("hi", DWORD)]
+
+    def value(self):
+        return (self.hi << 32) | self.lo
+
+
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [("dwLength", DWORD), ("dwMemoryLoad", DWORD), ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+class SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                ("BatteryLifeTime", DWORD), ("BatteryFullLifeTime", DWORD)]
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", DWORD),
+                ("biSizeImage", DWORD), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                ("biClrUsed", DWORD), ("biClrImportant", DWORD)]
+
+
+_proto(kernel32.GetSystemTimes, BOOL, ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME), ctypes.POINTER(FILETIME))
+_proto(kernel32.GlobalMemoryStatusEx, BOOL, ctypes.POINTER(MEMORYSTATUSEX))
+_proto(kernel32.GetSystemPowerStatus, BOOL, ctypes.POINTER(SYSTEM_POWER_STATUS))
+_proto(kernel32.GetTickCount64, ctypes.c_ulonglong)
+_proto(kernel32.GlobalAlloc, wintypes.HGLOBAL, UINT, ctypes.c_size_t)
+_proto(kernel32.GlobalLock, ctypes.c_void_p, wintypes.HGLOBAL)
+_proto(kernel32.GlobalUnlock, BOOL, wintypes.HGLOBAL)
+_proto(kernel32.GlobalFree, wintypes.HGLOBAL, wintypes.HGLOBAL)
+_proto(user32.LockWorkStation, BOOL)
+_proto(user32.OpenClipboard, BOOL, HWND)
+_proto(user32.CloseClipboard, BOOL)
+_proto(user32.EmptyClipboard, BOOL)
+_proto(user32.GetClipboardData, wintypes.HANDLE, UINT)
+_proto(user32.SetClipboardData, wintypes.HANDLE, UINT, wintypes.HANDLE)
+_proto(user32.GetSystemMetrics, ctypes.c_int, ctypes.c_int)
+_proto(user32.GetDC, wintypes.HDC, HWND)
+_proto(user32.ReleaseDC, ctypes.c_int, HWND, wintypes.HDC)
+_proto(gdi32.CreateCompatibleDC, wintypes.HDC, wintypes.HDC)
+_proto(gdi32.CreateCompatibleBitmap, wintypes.HBITMAP, wintypes.HDC, ctypes.c_int, ctypes.c_int)
+_proto(gdi32.SelectObject, wintypes.HGDIOBJ, wintypes.HDC, wintypes.HGDIOBJ)
+_proto(gdi32.SetStretchBltMode, ctypes.c_int, wintypes.HDC, ctypes.c_int)
+_proto(gdi32.StretchBlt, BOOL, wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+       wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, DWORD)
+_proto(gdi32.GetDIBits, ctypes.c_int, wintypes.HDC, wintypes.HBITMAP, UINT, UINT, ctypes.c_void_p,
+       ctypes.POINTER(BITMAPINFOHEADER), UINT)
+_proto(gdi32.DeleteObject, BOOL, wintypes.HGDIOBJ)
+_proto(gdi32.DeleteDC, BOOL, wintypes.HDC)
+_proto(powrprof.SetSuspendState, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ubyte)
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+HWND_BROADCAST = ctypes.c_void_p(0xFFFF)
+WM_SYSCOMMAND, SC_MONITORPOWER = 0x0112, 0xF170
+SRCCOPY, CAPTUREBLT, HALFTONE = 0x00CC0020, 0x40000000, 4
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
+SCREENSHOT_MAX_W = 1600
+
+
+def _clipboard_open():
+    for _ in range(10):  # schowek bywa chwilowo zajęty przez inny program
+        if user32.OpenClipboard(None):
+            return
+        time.sleep(0.05)
+    raise OSError("Schowek jest zajęty przez inny program")
+
+
+def _clipboard_get():
+    _clipboard_open()
+    try:
+        h = user32.GetClipboardData(CF_UNICODETEXT)
+        if not h:
+            return ""
+        p = kernel32.GlobalLock(h)
+        try:
+            return ctypes.wstring_at(p) if p else ""
+        finally:
+            kernel32.GlobalUnlock(h)
+    finally:
+        user32.CloseClipboard()
+
+
+def _clipboard_set(text):
+    data = (text or "").encode("utf-16-le") + b"\x00\x00"
+    h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not h:
+        raise OSError("Brak pamięci na schowek")
+    p = kernel32.GlobalLock(h)
+    ctypes.memmove(p, data, len(data))
+    kernel32.GlobalUnlock(h)
+    _clipboard_open()
+    try:
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(CF_UNICODETEXT, h):
+            kernel32.GlobalFree(h)
+            raise OSError("Nie udało się ustawić schowka")
+        # po udanym SetClipboardData pamięć należy do systemu - nie zwalniamy jej
+    finally:
+        user32.CloseClipboard()
+
+
+def _screenshot_png():
+    """Wszystkie monitory, zmniejszone do 1600 px szerokości, jako PNG."""
+    x, y = user32.GetSystemMetrics(SM_XVIRTUALSCREEN), user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
+    w, h = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN), user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
+    scale = min(1.0, SCREENSHOT_MAX_W / max(1, w))
+    w2, h2 = max(1, int(w * scale)), max(1, int(h * scale))
+    screen = user32.GetDC(None)
+    mem = gdi32.CreateCompatibleDC(screen)
+    bmp = gdi32.CreateCompatibleBitmap(screen, w2, h2)
+    old = gdi32.SelectObject(mem, bmp)
+    try:
+        gdi32.SetStretchBltMode(mem, HALFTONE)
+        if not gdi32.StretchBlt(mem, 0, 0, w2, h2, screen, x, y, w, h, SRCCOPY | CAPTUREBLT):
+            raise OSError("Nie udało się skopiować ekranu")
+        bih = BITMAPINFOHEADER()
+        bih.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bih.biWidth, bih.biHeight = w2, -h2  # ujemna wysokość = wiersze od góry
+        bih.biPlanes, bih.biBitCount, bih.biCompression = 1, 24, 0
+        stride = (w2 * 3 + 3) & ~3
+        buf = ctypes.create_string_buffer(stride * h2)
+        gdi32.SelectObject(mem, old)  # GetDIBits wymaga, by bitmapa nie była wybrana w DC
+        old = None
+        if not gdi32.GetDIBits(mem, bmp, 0, h2, buf, ctypes.byref(bih), 0):
+            raise OSError("Nie udało się odczytać obrazu ekranu")
+    finally:
+        if old:
+            gdi32.SelectObject(mem, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mem)
+        user32.ReleaseDC(None, screen)
+    raw = buf.raw
+    rows = []
+    for r in range(h2):
+        row = bytearray(raw[r * stride: r * stride + w2 * 3])
+        row[0::3], row[2::3] = row[2::3], row[0::3]  # BGR -> RGB
+        rows.append(bytes(row))
+    return encode_png(w2, h2, rows)
 
 
 def _set_dpi_awareness():
@@ -401,6 +659,102 @@ class WindowsBackend:
         else:
             res = user32.MessageBoxW(None, text, "Desk Remote", flags)
         return res == IDYES
+
+    def media_state(self):
+        """{"volume": 0-100, "muted": bool, "track": {...} albo None}"""
+        state = {"volume": 0, "muted": False, "track": None}
+        try:
+            with _EndpointVolume() as v:
+                state["volume"] = round(v.get() * 100)
+                state["muted"] = v.muted()
+        except Exception as e:
+            state["error"] = str(e)
+        state["track"] = self._spotify_track()
+        return state
+
+    def _spotify_track(self):
+        """Spotify pokazuje „Wykonawca - Tytuł” w tytule okna, gdy coś gra."""
+        for hwnd, exe in self._list_windows(include_minimized=True):
+            if _app_key(exe) != "spotify":
+                continue
+            n = user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            title = buf.value
+            if " - " in title:
+                artist, song = title.split(" - ", 1)
+                return {"title": song, "artist": artist, "playing": True, "app": "Spotify"}
+            return {"title": "", "artist": "", "playing": False, "app": "Spotify"}
+        return None
+
+    def media_action(self, action, value=None):
+        if action in VK_MEDIA:
+            _press(VK_MEDIA[action])
+            return
+        with _EndpointVolume() as v:
+            if action == "set_volume":
+                v.set(int(value) / 100)
+                v.set_mute(False)
+            elif action in ("volume_up", "volume_down"):
+                step = int(value or 6) / 100 * (1 if action == "volume_up" else -1)
+                v.set(v.get() + step)
+                v.set_mute(False)
+            elif action == "mute":
+                v.set_mute(not v.muted())
+            else:
+                raise ValueError(f"Nieznana akcja: {action}")
+
+    def stats(self):
+        st = {}
+        idle, kern, user = FILETIME(), FILETIME(), FILETIME()
+        if kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user)):
+            now = (idle.value(), kern.value() + user.value())
+            prev = getattr(self, "_cpu_prev", None)
+            if prev is None:  # pierwszy pomiar - krótka próbka
+                time.sleep(0.25)
+                prev = now
+                kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern), ctypes.byref(user))
+                now = (idle.value(), kern.value() + user.value())
+            d_idle, d_total = now[0] - prev[0], now[1] - prev[1]
+            if d_total > 0:
+                st["cpu"] = round(max(0.0, min(100.0, (1 - d_idle / d_total) * 100)))
+            self._cpu_prev = now
+        ms = MEMORYSTATUSEX()
+        ms.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+            st["ram"] = int(ms.dwMemoryLoad)
+            st["ram_total_gb"] = round(ms.ullTotalPhys / 1024 ** 3)
+        ps = SYSTEM_POWER_STATUS()
+        if kernel32.GetSystemPowerStatus(ctypes.byref(ps)) and not (ps.BatteryFlag & 128) \
+                and ps.BatteryLifePercent <= 100:
+            st["battery"] = {"percent": int(ps.BatteryLifePercent), "charging": ps.ACLineStatus == 1}
+        try:
+            du = shutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+            st["disk_free_gb"] = round(du.free / 1024 ** 3)
+            st["disk_total_gb"] = round(du.total / 1024 ** 3)
+        except OSError:
+            pass
+        st["uptime_s"] = int(kernel32.GetTickCount64() // 1000)
+        return st
+
+    def quick_action(self, action, text=None):
+        if action == "lock":
+            user32.LockWorkStation()
+        elif action == "display_off":
+            user32.PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2)
+        elif action == "sleep":
+            # chwila zwłoki, żeby odpowiedź zdążyła dojść do tabletu
+            threading.Timer(1.0, lambda: powrprof.SetSuspendState(0, 0, 0)).start()
+        elif action == "clipboard_get":
+            return {"text": _clipboard_get()}
+        elif action == "clipboard_set":
+            _clipboard_set(text)
+        else:
+            raise ValueError(f"Nieznana akcja: {action}")
+        return {}
+
+    def screenshot(self):
+        return _screenshot_png(), "image/png"
 
     def advertise(self, port, ip):
         return None  # Windows nie ma wbudowanego Bonjour - tablet znajdzie PC przez rozgłoszenie UDP

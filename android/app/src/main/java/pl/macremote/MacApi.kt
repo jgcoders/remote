@@ -18,6 +18,19 @@ data class StepResult(val step: String, val ok: Boolean, val error: String?)
 
 data class RunResult(val ok: Boolean, val log: List<StepResult>)
 
+data class Track(val title: String, val artist: String, val playing: Boolean, val app: String)
+
+/** Głośność 0-100, wyciszenie i (jeśli wiadomo) aktualny utwór. */
+data class MediaState(val volume: Int, val muted: Boolean, val track: Track?)
+
+data class Battery(val percent: Int, val charging: Boolean)
+
+/** Stan komputera; pola mogą być null, jeśli system ich nie podaje. */
+data class Stats(
+    val cpu: Int?, val ram: Int?, val ramTotalGb: Int?, val battery: Battery?,
+    val diskFreeGb: Int?, val diskTotalGb: Int?, val uptimeS: Long?,
+)
+
 /** os: "mac" albo "windows" */
 data class ServerInfo(val name: String, val os: String)
 
@@ -29,7 +42,10 @@ class MacApi(val host: String, val port: Int, val token: String) {
     private val base: String
         get() = if (host.contains(':')) "http://[$host]:$port" else "http://$host:$port"
 
-    private fun request(method: String, path: String, body: String? = null, readTimeoutMs: Int = 10_000): String {
+    private fun request(method: String, path: String, body: String? = null, readTimeoutMs: Int = 10_000): String =
+        String(requestBytes(method, path, body, readTimeoutMs), Charsets.UTF_8)
+
+    private fun requestBytes(method: String, path: String, body: String? = null, readTimeoutMs: Int = 10_000): ByteArray {
         val conn = URL(base + path).openConnection() as HttpURLConnection
         try {
             conn.requestMethod = method
@@ -37,7 +53,7 @@ class MacApi(val host: String, val port: Int, val token: String) {
             conn.readTimeout = readTimeoutMs
             conn.setRequestProperty("X-Token", token)
             if (method == "POST") {
-                val bytes = (body ?: "").toByteArray()
+                val bytes = (body ?: "").toByteArray(Charsets.UTF_8)
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setFixedLengthStreamingMode(bytes.size)
@@ -45,12 +61,12 @@ class MacApi(val host: String, val port: Int, val token: String) {
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val data = stream?.use { it.readBytes() } ?: ByteArray(0)
             if (code !in 200..299) {
-                val msg = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                val msg = runCatching { JSONObject(String(data, Charsets.UTF_8)).optString("error") }.getOrNull()
                 throw ApiException(code, if (msg.isNullOrEmpty()) "HTTP $code" else msg)
             }
-            return text
+            return data
         } finally {
             conn.disconnect()
         }
@@ -103,6 +119,49 @@ class MacApi(val host: String, val port: Int, val token: String) {
             color = o.optString("color", ""),
             description = o.optString("description", ""),
             apps = (0 until apps.length()).map { apps.getString(it) },
+        )
+    }
+
+    fun stats(): Stats {
+        val o = JSONObject(request("GET", "/api/stats", readTimeoutMs = 8_000))
+        fun int(k: String) = if (o.has(k) && !o.isNull(k)) o.optInt(k) else null
+        val b = o.optJSONObject("battery")
+        return Stats(
+            cpu = int("cpu"), ram = int("ram"), ramTotalGb = int("ram_total_gb"),
+            battery = b?.let { Battery(it.optInt("percent"), it.optBoolean("charging")) },
+            diskFreeGb = int("disk_free_gb"), diskTotalGb = int("disk_total_gb"),
+            uptimeS = if (o.has("uptime_s")) o.optLong("uptime_s") else null,
+        )
+    }
+
+    /** action: lock, display_off, sleep, clipboard_get, clipboard_set (z [text]). Zwraca tekst schowka dla clipboard_get. */
+    fun action(action: String, text: String? = null): String? {
+        val body = JSONObject().put("action", action)
+        if (text != null) body.put("text", text)
+        val o = JSONObject(request("POST", "/api/action", body.toString(), readTimeoutMs = 15_000))
+        return if (o.has("text")) o.optString("text") else null
+    }
+
+    /** Zrzut ekranu jako bajty obrazu (PNG albo JPEG). */
+    fun screenshot(): ByteArray = requestBytes("GET", "/api/screenshot", readTimeoutMs = 30_000)
+
+    fun media(): MediaState = parseMedia(JSONObject(request("GET", "/api/media", readTimeoutMs = 8_000)))
+
+    /** action: playpause, next, prev, volume_up, volume_down, mute, set_volume (z value 0-100) */
+    fun mediaAction(action: String, value: Int? = null): MediaState {
+        val body = JSONObject().put("action", action)
+        if (value != null) body.put("value", value)
+        return parseMedia(JSONObject(request("POST", "/api/media", body.toString(), readTimeoutMs = 15_000)))
+    }
+
+    private fun parseMedia(o: JSONObject): MediaState {
+        val t = o.optJSONObject("track")
+        return MediaState(
+            volume = o.optInt("volume", 0),
+            muted = o.optBoolean("muted", false),
+            track = t?.let {
+                Track(it.optString("title"), it.optString("artist"), it.optBoolean("playing"), it.optString("app"))
+            },
         )
     }
 

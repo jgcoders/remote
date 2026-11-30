@@ -69,6 +69,8 @@ LAYOUTS = {
     "bottom-right": (50, 50, 50, 50),
     "center":       (15, 10, 70, 80),
 }
+QUICK_ACTIONS = {"lock", "display_off", "sleep", "clipboard_get", "clipboard_set"}
+MEDIA_ACTIONS = {"playpause", "next", "prev", "volume_up", "volume_down", "mute", "set_volume"}
 MAX_WINDOWS_PER_APP = 3
 SNAP_TOLERANCE = 2.0  # % ekranu - tyle może się różnić, żeby uznać okno za gotowy układ
 PALETTE = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ef4444", "#06b6d4", "#ec4899", "#84cc16"]
@@ -293,7 +295,7 @@ def get_token():
 
 
 def server_info(port):
-    return {"name": backend.computer_name(), "app": APP_ID, "version": 3,
+    return {"name": backend.computer_name(), "app": APP_ID, "version": 5,
             "os": backend.os_name, "port": port}
 
 
@@ -305,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_request(self, code="-", size="-"):
         # Tablet sprawdza połączenie co 10 s - nie zaśmiecamy tym logu (ważne przy autostarcie)
-        if self.command == "GET" and urlparse(self.path).path in ("/api/profiles", "/api/info", "/") \
+        if self.command == "GET" and urlparse(self.path).path in ("/api/profiles", "/api/info", "/api/media", "/api/stats", "/") \
                 and str(code) in ("200", "304"):
             return
         super().log_request(code, size)
@@ -349,6 +351,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, server_info(self.server.server_address[1]))
         if not self._authorized():
             return self._send(401, {"error": "Zły lub brak tokenu"})
+        if path == "/api/stats":
+            try:
+                return self._send(200, backend.stats())
+            except Exception as e:
+                return self._send(500, {"error": f"Nie mogę odczytać stanu komputera: {e}"})
+        if path == "/api/screenshot":
+            try:
+                data, ctype = backend.screenshot()
+            except Exception as e:
+                return self._send(500, {"error": f"Nie udało się zrobić zrzutu ekranu: {e}"})
+            return self._send(200, data, ctype)
+        if path == "/api/media":
+            try:
+                return self._send(200, backend.media_state())
+            except Exception as e:
+                return self._send(500, {"error": f"Nie mogę odczytać stanu muzyki: {e}"})
         if path == "/api/profiles":
             try:
                 data = visible_profiles()
@@ -393,6 +411,33 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "Połączenie odrzucone na komputerze"})
         if not self._authorized():
             return self._send(401, {"error": "Zły lub brak tokenu"})
+        if path == "/api/action":
+            # body: {"action": "lock|display_off|sleep|clipboard_get|clipboard_set", "text": "..."}
+            body = self._json_body()
+            action = str(body.get("action") or "")
+            if action not in QUICK_ACTIONS:
+                return self._send(400, {"error": f"Nieznana akcja: {action}"})
+            try:
+                result = backend.quick_action(action, body.get("text"))
+            except Exception as e:
+                return self._send(500, {"error": f"Nie udało się: {e}"})
+            print(f"⚡ Akcja: {action}")
+            return self._send(200, {"ok": True, **(result or {})})
+        if path == "/api/media":
+            # body: {"action": "playpause|next|prev|volume_up|volume_down|mute|set_volume", "value": 0-100}
+            body = self._json_body()
+            action = str(body.get("action") or "")
+            if action not in MEDIA_ACTIONS:
+                return self._send(400, {"error": f"Nieznana akcja: {action}"})
+            if action == "set_volume" and not isinstance(body.get("value"), (int, float)):
+                return self._send(400, {"error": "set_volume wymaga liczby 0-100 w polu value"})
+            try:
+                backend.media_action(action, body.get("value"))
+                if action in ("playpause", "next", "prev"):
+                    time.sleep(0.4)  # odtwarzacz potrzebuje chwili, zanim pokaże nowy utwór
+                return self._send(200, backend.media_state())
+            except Exception as e:
+                return self._send(500, {"error": f"Nie udało się: {e}"})
         if path == "/api/capture":
             # body: {"name": "...", "icon": "💼", "overwrite": "id-profilu" (opcjonalnie)}
             body = self._json_body()
