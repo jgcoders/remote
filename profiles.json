@@ -23,40 +23,6 @@
     ],
     "focus": "Notes"
   },
-  "focus": {
-    "os": "mac",
-    "name": "Focus",
-    "icon": "🎯",
-    "color": "#10b981",
-    "description": "Jedno okno na środku, reszta schowana",
-    "hide_others": true,
-    "steps": [
-      {
-        "app": "Notes",
-        "layout": "center"
-      }
-    ]
-  },
-  "meeting": {
-    "os": "mac",
-    "name": "Meeting",
-    "icon": "🎥",
-    "color": "#f59e0b",
-    "description": "Spotkanie na 2/3 ekranu, notatki obok",
-    "hide_others": true,
-    "steps": [
-      {
-        "app": "Safari",
-        "open": "https://meet.google.com",
-        "layout": "left-two-thirds"
-      },
-      {
-        "app": "Notes",
-        "layout": "right-third"
-      }
-    ],
-    "focus": "Safari"
-  },
   "win-work": {
     "os": "windows",
     "name": "Work",
@@ -99,5 +65,89 @@
         "layout": "center"
       }
     ]
+  },
+  "test": {
+    "name": "Test",
+    "icon": "💼",
+    "color": "#8b5cf6",
+    "os": "mac",
+    "description": "Zapisany układ: 8 okien",
+    "hide_others": true,
+    "steps": [
+      {
+        "app": "Notes",
+        "layout": {
+          "x": 15.4,
+          "y": 3.5,
+          "w": 84.4,
+          "h": 92.9
+        }
+      },
+      {
+        "app": "Claude",
+        "layout": {
+          "x": 0.0,
+          "y": 3.5,
+          "w": 100.0,
+          "h": 92.9
+        }
+      },
+      {
+        "app": "Finder",
+        "layout": {
+          "x": 45.3,
+          "y": 16.9,
+          "w": 52.2,
+          "h": 44.6
+        },
+        "window": 3,
+        "timeout": 4
+      },
+      {
+        "app": "Finder",
+        "layout": {
+          "x": 0.0,
+          "y": 17.6,
+          "w": 51.1,
+          "h": 38.6
+        },
+        "window": 2,
+        "timeout": 4
+      },
+      {
+        "app": "Finder",
+        "layout": {
+          "x": 11.4,
+          "y": 9.8,
+          "w": 75.2,
+          "h": 69.6
+        }
+      },
+      {
+        "app": "Microsoft Remote Desktop",
+        "layout": "right-half",
+        "window": 2,
+        "timeout": 4
+      },
+      {
+        "app": "Microsoft Remote Desktop",
+        "layout": {
+          "x": 37.3,
+          "y": 0.0,
+          "w": 60.9,
+          "h": 63.7
+        }
+      },
+      {
+        "app": "Google Chrome",
+        "layout": {
+          "x": 0.0,
+          "y": 0.2,
+          "w": 37.2,
+          "h": 98.5
+        }
+      }
+    ],
+    "focus": "Google Chrome"
   }
 }
