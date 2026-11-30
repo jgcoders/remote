@@ -5,8 +5,15 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+
+try:  # bezpośrednie Accessibility API - pewniejsze niż AppleScript (patrz mac_ax.py)
+    import mac_ax as _ax
+except Exception as _e:  # np. bardzo stary macOS - zostaje AppleScript
+    _ax = None
+    print("Accessibility API niedostępne, używam AppleScript:", _e)
 
 # JXA: widoczny obszar (bez paska menu i Docka) każdego ekranu,
 # w układzie współrzędnych System Events (początek w lewym górnym rogu ekranu głównego).
@@ -133,6 +140,21 @@ for (var i = 0; i < list.length; i++) {
 JSON.stringify(out);
 '''
 
+# PID działającej aplikacji po nazwie (bez jej uruchamiania)
+PID_JXA = r'''
+ObjC.import("AppKit");
+function run(argv) {
+  var bid;
+  try { bid = Application(argv[0]).id(); } catch (e) { return "ERR"; }
+  var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bid);
+  if (apps.count == 0) return "";
+  return String(apps.objectAtIndex(0).processIdentifier);
+}
+'''
+
+PERMISSION_HELP = ("Brak uprawnienia „Dostępność”. Ustawienia systemowe → Prywatność i ochrona → Dostępność: "
+                   "włącz Terminal (gdy serwer działa w Terminalu) albo dodaj Pythona: " + sys.executable)
+
 # Aplikacje, których okien nie zapisujemy w profilu
 SKIP_BUNDLES = {
     "com.apple.dock", "com.apple.controlcenter", "com.apple.notificationcenterui",
@@ -179,9 +201,68 @@ class MacBackend:
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or f"Nie udało się otworzyć {step['app']}")
 
+    def _pid(self, app):
+        out = osascript(PID_JXA, [app], lang="JavaScript", timeout=10)
+        if out == "ERR":
+            raise RuntimeError(f"Nie znaleziono aplikacji „{app}” (sprawdź nazwę w folderze Programy)")
+        return int(out) if out.isdigit() else None
+
     def place_window(self, step, x, y, w, h):
-        osascript(PLACE_WINDOW_AS, [step["app"], step.get("window", 1), x, y, w, h,
-                                    step.get("timeout", 15)])
+        if _ax is None:
+            osascript(PLACE_WINDOW_AS, [step["app"], step.get("window", 1), x, y, w, h,
+                                        step.get("timeout", 15)])
+            return
+        timeout = float(step.get("timeout", 15))
+        deadline = time.time() + timeout
+        while True:
+            pid = self._pid(step["app"])
+            if pid:
+                break
+            if time.time() > deadline:
+                raise RuntimeError(f"Aplikacja {step['app']} nie wystartowała")
+            time.sleep(0.3)
+        try:
+            frame = _ax.place(pid, int(step.get("window", 1)), x, y, w, h,
+                              timeout=max(1.0, deadline - time.time()))
+        except _ax.AXError as e:
+            if e.code == -25211:
+                raise RuntimeError(PERMISSION_HELP) from None
+            raise RuntimeError(f"{step['app']}: {e}") from None
+        except RuntimeError as e:
+            raise RuntimeError(f"{step['app']}: {e}") from None
+        if frame and (abs(frame[2] - w) > 40 or abs(frame[3] - h) > 40):
+            print(f"  ⚠ {step['app']}: chciałem {w}×{h}, aplikacja przyjęła "
+                  f"{round(frame[2])}×{round(frame[3])} (ma własny minimalny/maksymalny rozmiar?)")
+
+    def diagnose(self, app=None):
+        """python3 server.py --diagnose [Aplikacja] - sprawdza uprawnienia i przesuwanie okien."""
+        print("Python:", sys.executable)
+        print("Accessibility API:", "dostępne" if _ax else "NIEDOSTĘPNE (używam AppleScript)")
+        if _ax:
+            ok = _ax.is_trusted()
+            print("Uprawnienie „Dostępność”:", "✅ jest" if ok else "❌ BRAK - " + PERMISSION_HELP)
+        print("Ekrany:", self.screens())
+        if not app:
+            print("Podaj nazwę aplikacji, żeby przetestować przesuwanie, np.: --diagnose Safari")
+            return
+        pid = self._pid(app)
+        print(f"{app}: PID {pid}")
+        if not pid or not _ax:
+            return
+        for i, (title, frame, sub, mini) in enumerate(_ax.describe_windows(pid), 1):
+            print(f"  okno {i}: {title!r} {sub} {'(zminimalizowane) ' if mini else ''}ramka={frame}")
+        s = self.screens()[0]
+        for name, (px, py, pw, ph) in (("lewa połowa", (0, 0, 50, 100)), ("prawa połowa", (50, 0, 50, 100))):
+            tx, ty = round(s["x"] + s["w"] * px / 100), round(s["y"] + s["h"] * py / 100)
+            tw, th = round(s["w"] * pw / 100), round(s["h"] * ph / 100)
+            try:
+                fr = _ax.place(pid, 1, tx, ty, tw, th, timeout=5)
+                ok = fr and all(abs(a - b) <= 2 for a, b in zip(fr, (tx, ty, tw, th)))
+                print(f"  {name}: cel {(tx, ty, tw, th)} -> wynik {tuple(round(v) for v in fr) if fr else None} "
+                      + ("✅" if ok else "❌"))
+            except Exception as e:
+                print(f"  {name}: ❌ {e}")
+            time.sleep(0.8)
 
     def hide_others(self, keep_apps):
         osascript(HIDE_OTHERS_AS)

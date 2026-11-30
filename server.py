@@ -514,11 +514,20 @@ def main():
     ap.add_argument("--fake-os", choices=["mac", "windows"], help="system udawany w trybie --dry-run")
     ap.add_argument("--run", metavar="PROFIL",
                     help="uruchom profil od razu z terminala i zakończ (test)")
+    ap.add_argument("--diagnose", nargs="?", const="", metavar="APLIKACJA",
+                    help="sprawdź uprawnienia i przetestuj przesuwanie okien (np. --diagnose Safari)")
     ap.add_argument("--capture", metavar="NAZWA",
                     help="zapisz obecny układ okien jako nowy profil i zakończ")
     a = ap.parse_args()
     backend = make_backend(a.dry_run, a.fake_os)
     TOKEN = get_token()
+
+    if a.diagnose is not None:
+        if hasattr(backend, "diagnose"):
+            backend.diagnose(a.diagnose or None)
+        else:
+            print("Diagnostyka jest dostępna tylko na macOS.")
+        return
 
     if a.capture:
         pid, prof, apps = save_current_layout(name=a.capture)
