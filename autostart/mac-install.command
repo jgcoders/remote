@@ -2,6 +2,7 @@
 # Desk Remote - autostart serwera na macOS (LaunchAgent).
 # Uruchom dwuklikiem w Finderze albo w Terminalu:  bash autostart/mac-install.command
 set -e
+pause() { [ -t 0 ] && read -r -p "Enter, aby zamknąć..." _ || true; }
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL="com.deskremote.server"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -17,15 +18,16 @@ case "$DIR" in
     echo "UWAGA: folder leży w Biurku / Dokumentach / Pobranych / iCloud."
     echo "macOS nie pozwala usługom w tle czytać tych folderów, więc autostart by nie zadziałał."
     echo "Przenieś folder do katalogu domowego (np. $HOME/mac-remote) i uruchom skrypt stamtąd."
-    read -r -p "Enter, aby zamknąć..." _; exit 1;;
+    pause; exit 1;;
 esac
 
 if ! command -v python3 >/dev/null 2>&1; then
   echo "Nie znaleziono python3. Uruchom w Terminalu 'python3', zainstaluj narzędzia i spróbuj ponownie."
-  read -r -p "Enter, aby zamknąć..." _; exit 1
+  pause; exit 1
 fi
 # Prawdziwa ścieżka Pythona - to jej trzeba nadać uprawnienie „Dostępność”
-PY="$(python3 -c 'import sys; print(sys.executable)')"
+# Prawdziwy plik (bez skrótów) - macOS przypisuje uprawnienia do konkretnego pliku programu
+PY="$(python3 -c 'import os, sys; print(os.path.realpath(sys.executable))')"
 echo "Python: $PY"
 
 # Stare wersje usługi (jeśli były)
@@ -38,7 +40,7 @@ if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
   echo
   echo "UWAGA: port $PORT jest zajęty - prawdopodobnie serwer działa w oknie Terminala."
   echo "Zamknij tamto okno (Ctrl+C) i uruchom ten skrypt jeszcze raz."
-  read -r -p "Enter, aby zamknąć..." _; exit 1
+  pause; exit 1
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
@@ -97,4 +99,4 @@ Log serwera:   $LOG
 Wyłączenie:    autostart/mac-uninstall.command
 INFO
 open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" 2>/dev/null || true
-read -r -p "Enter, aby zamknąć..." _
+pause
