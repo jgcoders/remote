@@ -201,6 +201,18 @@ class MacBackend:
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or f"Nie udało się otworzyć {step['app']}")
 
+    _session = None
+
+    def begin_run(self):
+        """Początek profilu: zapamiętujemy kolejność okien (patrz mac_ax.Session)."""
+        if _ax is not None:
+            self._session = _ax.Session()
+
+    def end_run(self):
+        if self._session is not None:
+            self._session.close()
+            self._session = None
+
     def _pid(self, app):
         out = osascript(PID_JXA, [app], lang="JavaScript", timeout=10)
         if out == "ERR":
@@ -223,7 +235,7 @@ class MacBackend:
             time.sleep(0.3)
         try:
             frame = _ax.place(pid, int(step.get("window", 1)), x, y, w, h,
-                              timeout=max(1.0, deadline - time.time()))
+                              timeout=max(1.0, deadline - time.time()), session=self._session)
         except _ax.AXError as e:
             if e.code == -25211:
                 raise RuntimeError(PERMISSION_HELP) from None

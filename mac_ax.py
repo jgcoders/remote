@@ -43,6 +43,7 @@ CFArrayGetValueAtIndex = _fn(_CF, "CFArrayGetValueAtIndex", c_void_p, c_void_p, 
 CFRetain = _fn(_CF, "CFRetain", c_void_p, c_void_p)
 CFRelease = _fn(_CF, "CFRelease", None, c_void_p)
 CFBooleanGetValue = _fn(_CF, "CFBooleanGetValue", c_bool, c_void_p)
+CFEqual = _fn(_CF, "CFEqual", c_bool, c_void_p, c_void_p)
 kCFBooleanTrue = c_void_p.in_dll(_CF, "kCFBooleanTrue")
 kCFBooleanFalse = c_void_p.in_dll(_CF, "kCFBooleanFalse")
 
@@ -180,28 +181,63 @@ def describe_windows(pid):
         CFRelease(app)
 
 
-def place(pid, index, x, y, w, h, timeout=15.0, raise_window=True):
+class Session:
+    """
+    Zapamiętuje kolejność okien każdej aplikacji z początku uruchamiania profilu.
+
+    Okna są numerowane od wierzchu, a wysunięcie ustawionego okna na wierzch zmienia tę numerację -
+    bez tego „okno nr 2” po ustawieniu „okna nr 3” wskazywałoby już inne okno.
+    """
+
+    def __init__(self):
+        self._apps = {}  # pid -> (element aplikacji, [okna w kolejności z początku])
+
+    def _snapshot(self, pid):
+        if pid not in self._apps:
+            app = c_void_p(AXUIElementCreateApplication(pid))
+            AXUIElementSetMessagingTimeout(app, 3.0)
+            self._apps[pid] = (app, [])
+        app, known = self._apps[pid]
+        # dopisz okna, które pojawiły się od ostatniego razu (np. aplikacja dopiero wystartowała)
+        for w in _windows(app):
+            if any(CFEqual(w, k) for k in known):
+                CFRelease(w)
+            else:
+                known.append(w)
+        return app, known
+
+    def window(self, pid, index, timeout):
+        deadline = time.time() + timeout
+        while True:
+            app, known = self._snapshot(pid)
+            alive = [w for w in known if _get_frame(w) is not None]  # zamknięte okna pomijamy
+            if len(alive) >= index:
+                return app, alive[index - 1]
+            if time.time() > deadline:
+                raise RuntimeError(f"aplikacja ma {len(alive)} okien, potrzebne okno nr {index}")
+            time.sleep(0.2)
+
+    def close(self):
+        for app, known in self._apps.values():
+            for w in known:
+                CFRelease(w)
+            CFRelease(app)
+        self._apps.clear()
+
+
+def place(pid, index, x, y, w, h, timeout=15.0, raise_window=True, session=None):
     """
     Ustawia okno nr [index] (od 1, liczone od wierzchu) aplikacji [pid] na (x, y, w, h).
+    [session] - wspólna dla całego profilu (patrz Session); bez niej numeracja jest bieżąca.
     Zwraca rzeczywistą ramkę po zmianie. Rzuca AXError/RuntimeError z czytelnym opisem.
     """
     if not is_trusted():
         raise AXError(-25211, "Przesuwanie okien")
-    app = c_void_p(AXUIElementCreateApplication(pid))
-    wins = []
+    own = session is None
+    if own:
+        session = Session()
     try:
-        AXUIElementSetMessagingTimeout(app, 3.0)
-        deadline = time.time() + timeout
-        while True:
-            for o in wins:
-                CFRelease(o)
-            wins = _windows(app)
-            if len(wins) >= index:
-                break
-            if time.time() > deadline:
-                raise RuntimeError(f"aplikacja ma {len(wins)} okien, potrzebne okno nr {index}")
-            time.sleep(0.2)
-        win = wins[index - 1]
+        app, win = session.window(pid, index, timeout)
 
         if _get_bool(win, "AXMinimized"):
             _set_bool(win, "AXMinimized", False)
@@ -239,6 +275,5 @@ def place(pid, index, x, y, w, h, timeout=15.0, raise_window=True):
             _set_bool(app, "AXFrontmost", True)
         return frame
     finally:
-        for o in wins:
-            CFRelease(o)
-        CFRelease(app)
+        if own:
+            session.close()

@@ -122,6 +122,16 @@ def _do(log, label, fn, *args):
 
 
 def run_profile(profile):
+    if hasattr(backend, "begin_run"):
+        backend.begin_run()
+    try:
+        return _run_profile(profile)
+    finally:
+        if hasattr(backend, "end_run"):
+            backend.end_run()
+
+
+def _run_profile(profile):
     log = []
     screens = backend.screens()
     steps = profile.get("steps", [])
